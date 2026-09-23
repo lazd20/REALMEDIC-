@@ -1,0 +1,3062 @@
+name: Build REALMEDIC FE 0.4.2
+
+on:
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build-update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Build updater package
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, textwrap, shutil
+
+          root = Path("package")
+          if root.exists():
+              shutil.rmtree(root)
+          (root / "archivos").mkdir(parents=True)
+          (root / "documentacion").mkdir(parents=True)
+
+          files = {}
+
+          files["config/version.php"] = r'''<?php
+          return [
+              'product' => 'REALMEDIC_FE_LEGACY_BRIDGE',
+              'version' => '0.4.2',
+              'channel' => 'shadow-ride-realmedic',
+              'updated_at' => '2026-09-23',
+          ];
+          '''
+
+          files["src/Pdf/SimplePdf.php"] = r'''<?php
+          declare(strict_types=1);
+
+          namespace RealmedicFE\Pdf;
+
+          use RuntimeException;
+
+          final class SimplePdf
+          {
+              private const PAGE_W = 595.28;
+              private const PAGE_H = 841.89;
+
+              /** @var array<int,string> */
+              private array $pages = [];
+              private string $current = '';
+
+              public function addPage(): void
+              {
+                  if ($this->current !== '') {
+                      $this->pages[] = $this->current;
+                  }
+
+                  $this->current = '';
+              }
+
+              public function text(
+                  float $xMm,
+                  float $yMm,
+                  string $text,
+                  float $size = 9,
+                  bool $bold = false
+              ): void {
+                  $this->textRgb(
+                      $xMm,
+                      $yMm,
+                      $text,
+                      $size,
+                      $bold,
+                      0,
+                      0,
+                      0
+                  );
+              }
+
+              public function textRgb(
+                  float $xMm,
+                  float $yMm,
+                  string $text,
+                  float $size,
+                  bool $bold,
+                  int $r,
+                  int $g,
+                  int $b
+              ): void {
+                  $font = $bold ? 'F2' : 'F1';
+                  $x = $this->pt($xMm);
+                  $y = self::PAGE_H - $this->pt($yMm);
+
+                  [$rf, $gf, $bf] = $this->rgb($r, $g, $b);
+
+                  $this->current .= sprintf(
+                      "%.4F %.4F %.4F rg BT /%s %.2F Tf %.2F %.2F Td (%s) Tj ET 0 g\n",
+                      $rf,
+                      $gf,
+                      $bf,
+                      $font,
+                      $size,
+                      $x,
+                      $y,
+                      $this->escape($text)
+                  );
+              }
+
+              public function rightText(
+                  float $rightMm,
+                  float $yMm,
+                  string $text,
+                  float $size = 9,
+                  bool $bold = false
+              ): void {
+                  $widthMm = $this->estimatedTextWidthMm(
+                      $text,
+                      $size,
+                      $bold
+                  );
+
+                  $this->text(
+                      max(0, $rightMm - $widthMm),
+                      $yMm,
+                      $text,
+                      $size,
+                      $bold
+                  );
+              }
+
+              public function line(
+                  float $x1Mm,
+                  float $y1Mm,
+                  float $x2Mm,
+                  float $y2Mm,
+                  float $width = 0.5
+              ): void {
+                  $x1 = $this->pt($x1Mm);
+                  $y1 = self::PAGE_H - $this->pt($y1Mm);
+                  $x2 = $this->pt($x2Mm);
+                  $y2 = self::PAGE_H - $this->pt($y2Mm);
+
+                  $this->current .= sprintf(
+                      "%.2F w %.2F %.2F m %.2F %.2F l S\n",
+                      $width,
+                      $x1,
+                      $y1,
+                      $x2,
+                      $y2
+                  );
+              }
+
+              public function rect(
+                  float $xMm,
+                  float $yMm,
+                  float $wMm,
+                  float $hMm,
+                  bool $fill = false,
+                  float $gray = 0.95
+              ): void {
+                  $x = $this->pt($xMm);
+                  $w = $this->pt($wMm);
+                  $h = $this->pt($hMm);
+                  $y = self::PAGE_H - $this->pt($yMm) - $h;
+
+                  if ($fill) {
+                      $gray = max(0, min(1, $gray));
+                      $this->current .= sprintf(
+                          "%.3F g %.2F %.2F %.2F %.2F re f 0 g\n",
+                          $gray,
+                          $x,
+                          $y,
+                          $w,
+                          $h
+                      );
+                  } else {
+                      $this->current .= sprintf(
+                          "0.5 w %.2F %.2F %.2F %.2F re S\n",
+                          $x,
+                          $y,
+                          $w,
+                          $h
+                      );
+                  }
+              }
+
+              public function rectRgb(
+                  float $xMm,
+                  float $yMm,
+                  float $wMm,
+                  float $hMm,
+                  int $r,
+                  int $g,
+                  int $b
+              ): void {
+                  $x = $this->pt($xMm);
+                  $w = $this->pt($wMm);
+                  $h = $this->pt($hMm);
+                  $y = self::PAGE_H - $this->pt($yMm) - $h;
+
+                  [$rf, $gf, $bf] = $this->rgb($r, $g, $b);
+
+                  $this->current .= sprintf(
+                      "%.4F %.4F %.4F rg %.2F %.2F %.2F %.2F re f 0 g\n",
+                      $rf,
+                      $gf,
+                      $bf,
+                      $x,
+                      $y,
+                      $w,
+                      $h
+                  );
+              }
+
+              public function wrappedText(
+                  float $xMm,
+                  float $yMm,
+                  float $widthMm,
+                  string $text,
+                  float $size = 9,
+                  float $lineHeightMm = 4.2,
+                  bool $bold = false,
+                  ?int $maxLines = null
+              ): float {
+                  $lines = $this->wrap(
+                      $text,
+                      $widthMm,
+                      $size
+                  );
+
+                  if ($maxLines !== null &&
+                      count($lines) > $maxLines) {
+                      $lines = array_slice(
+                          $lines,
+                          0,
+                          $maxLines
+                      );
+
+                      $last = array_pop($lines) ?? '';
+                      $lines[] =
+                          rtrim($last, " .") . '...';
+                  }
+
+                  foreach ($lines as $line) {
+                      $this->text(
+                          $xMm,
+                          $yMm,
+                          $line,
+                          $size,
+                          $bold
+                      );
+                      $yMm += $lineHeightMm;
+                  }
+
+                  return $yMm;
+              }
+
+              public function wrap(
+                  string $text,
+                  float $widthMm,
+                  float $fontSize
+              ): array {
+                  $text = trim(
+                      preg_replace('/\s+/u', ' ', $text)
+                      ?? $text
+                  );
+
+                  if ($text === '') {
+                      return [''];
+                  }
+
+                  $maxChars = max(
+                      5,
+                      (int)floor(
+                          ($this->pt($widthMm) /
+                              max(1, $fontSize)) *
+                          1.85
+                      )
+                  );
+
+                  $words =
+                      preg_split('/\s+/u', $text)
+                      ?: [];
+
+                  $lines = [];
+                  $line = '';
+
+                  foreach ($words as $word) {
+                      $candidate =
+                          $line === ''
+                              ? $word
+                              : $line . ' ' . $word;
+
+                      if ($this->length($candidate) <=
+                          $maxChars) {
+                          $line = $candidate;
+                          continue;
+                      }
+
+                      if ($line !== '') {
+                          $lines[] = $line;
+                      }
+
+                      if ($this->length($word) >
+                          $maxChars) {
+                          $chunks = str_split(
+                              $this->toPdfText($word),
+                              $maxChars
+                          );
+
+                          foreach (
+                              $chunks as $i => $chunk
+                          ) {
+                              if ($i <
+                                  count($chunks) - 1) {
+                                  $lines[] =
+                                      $this->fromPdfText(
+                                          $chunk
+                                      );
+                              } else {
+                                  $line =
+                                      $this->fromPdfText(
+                                          $chunk
+                                      );
+                              }
+                          }
+                      } else {
+                          $line = $word;
+                      }
+                  }
+
+                  if ($line !== '') {
+                      $lines[] = $line;
+                  }
+
+                  return $lines ?: [''];
+              }
+
+              public function output(): string
+              {
+                  if ($this->current !== '' ||
+                      !$this->pages) {
+                      $this->pages[] =
+                          $this->current;
+
+                      $this->current = '';
+                  }
+
+                  if (!$this->pages) {
+                      throw new RuntimeException(
+                          'El PDF no contiene páginas.'
+                      );
+                  }
+
+                  $objects = [];
+                  $objects[1] =
+                      '<< /Type /Catalog /Pages 2 0 R >>';
+
+                  $pageRefs = [];
+                  $nextObject = 5;
+
+                  foreach (
+                      $this->pages as $content
+                  ) {
+                      $pageObject = $nextObject++;
+                      $contentObject = $nextObject++;
+                      $pageRefs[] =
+                          $pageObject . ' 0 R';
+
+                      $objects[$pageObject] =
+                          '<< /Type /Page /Parent 2 0 R ' .
+                          '/MediaBox [0 0 ' .
+                          self::PAGE_W . ' ' .
+                          self::PAGE_H .
+                          '] /Resources << /Font << ' .
+                          '/F1 3 0 R /F2 4 0 R >> >> ' .
+                          '/Contents ' .
+                          $contentObject .
+                          ' 0 R >>';
+
+                      $objects[$contentObject] =
+                          "<< /Length " .
+                          strlen($content) .
+                          " >>\nstream\n" .
+                          $content .
+                          "endstream";
+                  }
+
+                  $objects[2] =
+                      '<< /Type /Pages /Kids [' .
+                      implode(' ', $pageRefs) .
+                      '] /Count ' .
+                      count($pageRefs) .
+                      ' >>';
+
+                  $objects[3] =
+                      '<< /Type /Font /Subtype /Type1 ' .
+                      '/BaseFont /Helvetica ' .
+                      '/Encoding /WinAnsiEncoding >>';
+
+                  $objects[4] =
+                      '<< /Type /Font /Subtype /Type1 ' .
+                      '/BaseFont /Helvetica-Bold ' .
+                      '/Encoding /WinAnsiEncoding >>';
+
+                  ksort($objects);
+
+                  $pdf =
+                      "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
+
+                  $offsets = [0];
+
+                  foreach (
+                      $objects as $number => $body
+                  ) {
+                      $offsets[$number] =
+                          strlen($pdf);
+
+                      $pdf .=
+                          $number .
+                          " 0 obj\n" .
+                          $body .
+                          "\nendobj\n";
+                  }
+
+                  $xrefOffset = strlen($pdf);
+                  $maxObject =
+                      max(array_keys($objects));
+
+                  $pdf .=
+                      "xref\n0 " .
+                      ($maxObject + 1) .
+                      "\n";
+
+                  $pdf .=
+                      "0000000000 65535 f \n";
+
+                  for (
+                      $i = 1;
+                      $i <= $maxObject;
+                      $i++
+                  ) {
+                      $offset =
+                          $offsets[$i] ?? 0;
+
+                      $pdf .= sprintf(
+                          "%010d 00000 n \n",
+                          $offset
+                      );
+                  }
+
+                  $pdf .=
+                      "trailer\n" .
+                      "<< /Size " .
+                      ($maxObject + 1) .
+                      " /Root 1 0 R >>\n" .
+                      "startxref\n" .
+                      $xrefOffset .
+                      "\n%%EOF";
+
+                  return $pdf;
+              }
+
+              private function estimatedTextWidthMm(
+                  string $text,
+                  float $size,
+                  bool $bold
+              ): float {
+                  $factor = $bold ? 0.54 : 0.50;
+
+                  return
+                      $this->length($text) *
+                      $size *
+                      $factor *
+                      25.4 /
+                      72;
+              }
+
+              private function rgb(
+                  int $r,
+                  int $g,
+                  int $b
+              ): array {
+                  return [
+                      max(0, min(255, $r)) / 255,
+                      max(0, min(255, $g)) / 255,
+                      max(0, min(255, $b)) / 255,
+                  ];
+              }
+
+              private function pt(float $mm): float
+              {
+                  return $mm * 72 / 25.4;
+              }
+
+              private function escape(
+                  string $text
+              ): string {
+                  $text =
+                      $this->toPdfText($text);
+
+                  return str_replace(
+                      [
+                          '\\',
+                          '(',
+                          ')',
+                          "\r",
+                          "\n",
+                      ],
+                      [
+                          '\\\\',
+                          '\\(',
+                          '\\)',
+                          ' ',
+                          ' ',
+                      ],
+                      $text
+                  );
+              }
+
+              private function toPdfText(
+                  string $text
+              ): string {
+                  $text = str_replace(
+                      [
+                          '–',
+                          '—',
+                          '“',
+                          '”',
+                          '’',
+                          '‘',
+                          '✓',
+                          '⚠',
+                          '✅',
+                          '❌',
+                      ],
+                      [
+                          '-',
+                          '-',
+                          '"',
+                          '"',
+                          "'",
+                          "'",
+                          'OK',
+                          'ATENCION',
+                          'OK',
+                          'ERROR',
+                      ],
+                      $text
+                  );
+
+                  if (function_exists('iconv')) {
+                      $converted = @iconv(
+                          'UTF-8',
+                          'Windows-1252//TRANSLIT//IGNORE',
+                          $text
+                      );
+
+                      if ($converted !== false) {
+                          return $converted;
+                      }
+                  }
+
+                  return preg_replace(
+                      '/[^\x20-\x7E]/',
+                      '?',
+                      $text
+                  ) ?? $text;
+              }
+
+              private function fromPdfText(
+                  string $text
+              ): string {
+                  if (function_exists('iconv')) {
+                      $converted = @iconv(
+                          'Windows-1252',
+                          'UTF-8//IGNORE',
+                          $text
+                      );
+
+                      if ($converted !== false) {
+                          return $converted;
+                      }
+                  }
+
+                  return $text;
+              }
+
+              private function length(
+                  string $text
+              ): int {
+                  if (function_exists('mb_strlen')) {
+                      return mb_strlen(
+                          $text,
+                          'UTF-8'
+                      );
+                  }
+
+                  return strlen($text);
+              }
+          }
+          '''
+
+          files["src/Pdf/ShadowRideXml.php"] = r'''<?php
+          declare(strict_types=1);
+
+          namespace RealmedicFE\Pdf;
+
+          use DOMDocument;
+          use DOMElement;
+          use RuntimeException;
+
+          final class ShadowRideXml
+          {
+              public function parse(
+                  string $file
+              ): array {
+                  if (!is_file($file)) {
+                      throw new RuntimeException(
+                          'No existe el XML para generar el RIDE Shadow.'
+                      );
+                  }
+
+                  $dom = new DOMDocument();
+                  $dom->preserveWhiteSpace = true;
+
+                  if (!@$dom->load(
+                      $file,
+                      LIBXML_NONET |
+                      LIBXML_NOCDATA
+                  )) {
+                      throw new RuntimeException(
+                          'No se pudo leer el XML para generar el RIDE.'
+                      );
+                  }
+
+                  $root = $dom->documentElement;
+
+                  if (!$root instanceof DOMElement) {
+                      throw new RuntimeException(
+                          'XML sin elemento raíz.'
+                      );
+                  }
+
+                  $infoTributaria =
+                      $this->first(
+                          $root,
+                          'infoTributaria'
+                      );
+
+                  $infoFactura =
+                      $this->first(
+                          $root,
+                          'infoFactura'
+                      );
+
+                  $data = [
+                      'tipo_documento' =>
+                          $root->localName
+                          ?: $root->tagName,
+                      'ambiente' =>
+                          $this->text(
+                              $infoTributaria,
+                              'ambiente'
+                          ),
+                      'tipo_emision' =>
+                          $this->text(
+                              $infoTributaria,
+                              'tipoEmision'
+                          ),
+                      'razon_social' =>
+                          $this->text(
+                              $infoTributaria,
+                              'razonSocial'
+                          ),
+                      'nombre_comercial' =>
+                          $this->text(
+                              $infoTributaria,
+                              'nombreComercial'
+                          ),
+                      'ruc' =>
+                          $this->text(
+                              $infoTributaria,
+                              'ruc'
+                          ),
+                      'clave_acceso' =>
+                          $this->text(
+                              $infoTributaria,
+                              'claveAcceso'
+                          ),
+                      'cod_doc' =>
+                          $this->text(
+                              $infoTributaria,
+                              'codDoc'
+                          ),
+                      'estab' =>
+                          $this->text(
+                              $infoTributaria,
+                              'estab'
+                          ),
+                      'pto_emi' =>
+                          $this->text(
+                              $infoTributaria,
+                              'ptoEmi'
+                          ),
+                      'secuencial' =>
+                          $this->text(
+                              $infoTributaria,
+                              'secuencial'
+                          ),
+                      'dir_matriz' =>
+                          $this->text(
+                              $infoTributaria,
+                              'dirMatriz'
+                          ),
+                      'fecha_emision' =>
+                          $this->text(
+                              $infoFactura,
+                              'fechaEmision'
+                          ),
+                      'dir_establecimiento' =>
+                          $this->text(
+                              $infoFactura,
+                              'dirEstablecimiento'
+                          ),
+                      'obligado_contabilidad' =>
+                          $this->text(
+                              $infoFactura,
+                              'obligadoContabilidad'
+                          ),
+                      'contribuyente_especial' =>
+                          $this->text(
+                              $infoFactura,
+                              'contribuyenteEspecial'
+                          ),
+                      'tipo_identificacion_comprador' =>
+                          $this->text(
+                              $infoFactura,
+                              'tipoIdentificacionComprador'
+                          ),
+                      'razon_social_comprador' =>
+                          $this->text(
+                              $infoFactura,
+                              'razonSocialComprador'
+                          ),
+                      'identificacion_comprador' =>
+                          $this->text(
+                              $infoFactura,
+                              'identificacionComprador'
+                          ),
+                      'direccion_comprador' =>
+                          $this->text(
+                              $infoFactura,
+                              'direccionComprador'
+                          ),
+                      'total_sin_impuestos' =>
+                          $this->text(
+                              $infoFactura,
+                              'totalSinImpuestos'
+                          ),
+                      'total_descuento' =>
+                          $this->text(
+                              $infoFactura,
+                              'totalDescuento'
+                          ),
+                      'propina' =>
+                          $this->text(
+                              $infoFactura,
+                              'propina'
+                          ),
+                      'importe_total' =>
+                          $this->text(
+                              $infoFactura,
+                              'importeTotal'
+                          ),
+                      'moneda' =>
+                          $this->text(
+                              $infoFactura,
+                              'moneda'
+                          ),
+                      'detalles' => [],
+                      'impuestos' => [],
+                      'pagos' => [],
+                      'adicionales' => [],
+                      'ruc_proveedor' => null,
+                      'firma_detectada' => false,
+                  ];
+
+                  $numero = implode(
+                      '-',
+                      array_filter(
+                          [
+                              $data['estab'],
+                              $data['pto_emi'],
+                              $data['secuencial'],
+                          ],
+                          static fn($value) =>
+                              $value !== null &&
+                              $value !== ''
+                      )
+                  );
+
+                  $data['numero_documento'] =
+                      $numero !== ''
+                          ? $numero
+                          : null;
+
+                  foreach (
+                      $dom->getElementsByTagName('*')
+                      as $node
+                  ) {
+                      if (!$node instanceof DOMElement) {
+                          continue;
+                      }
+
+                      if ($node->localName ===
+                          'Signature') {
+                          $data['firma_detectada'] =
+                              true;
+                      }
+                  }
+
+                  $detalles =
+                      $this->first(
+                          $root,
+                          'detalles'
+                      );
+
+                  if ($detalles instanceof
+                      DOMElement) {
+                      foreach (
+                          $detalles->childNodes
+                          as $detalle
+                      ) {
+                          if (
+                              !$detalle instanceof
+                                  DOMElement ||
+                              $detalle->localName !==
+                                  'detalle'
+                          ) {
+                              continue;
+                          }
+
+                          $data['detalles'][] = [
+                              'codigo_principal' =>
+                                  $this->text(
+                                      $detalle,
+                                      'codigoPrincipal'
+                                  ),
+                              'codigo_auxiliar' =>
+                                  $this->text(
+                                      $detalle,
+                                      'codigoAuxiliar'
+                                  ),
+                              'descripcion' =>
+                                  $this->text(
+                                      $detalle,
+                                      'descripcion'
+                                  ),
+                              'cantidad' =>
+                                  $this->text(
+                                      $detalle,
+                                      'cantidad'
+                                  ),
+                              'precio_unitario' =>
+                                  $this->text(
+                                      $detalle,
+                                      'precioUnitario'
+                                  ),
+                              'descuento' =>
+                                  $this->text(
+                                      $detalle,
+                                      'descuento'
+                                  ),
+                              'precio_total_sin_impuesto' =>
+                                  $this->text(
+                                      $detalle,
+                                      'precioTotalSinImpuesto'
+                                  ),
+                          ];
+                      }
+                  }
+
+                  $totalConImpuestos =
+                      $this->first(
+                          $infoFactura,
+                          'totalConImpuestos'
+                      );
+
+                  if (
+                      $totalConImpuestos instanceof
+                      DOMElement
+                  ) {
+                      foreach (
+                          $totalConImpuestos->childNodes
+                          as $totalImpuesto
+                      ) {
+                          if (
+                              !$totalImpuesto instanceof
+                                  DOMElement ||
+                              $totalImpuesto->localName !==
+                                  'totalImpuesto'
+                          ) {
+                              continue;
+                          }
+
+                          $data['impuestos'][] = [
+                              'codigo' =>
+                                  $this->text(
+                                      $totalImpuesto,
+                                      'codigo'
+                                  ),
+                              'codigo_porcentaje' =>
+                                  $this->text(
+                                      $totalImpuesto,
+                                      'codigoPorcentaje'
+                                  ),
+                              'base_imponible' =>
+                                  $this->text(
+                                      $totalImpuesto,
+                                      'baseImponible'
+                                  ),
+                              'valor' =>
+                                  $this->text(
+                                      $totalImpuesto,
+                                      'valor'
+                                  ),
+                          ];
+                      }
+                  }
+
+                  $pagos =
+                      $this->first(
+                          $infoFactura,
+                          'pagos'
+                      );
+
+                  if ($pagos instanceof DOMElement) {
+                      foreach (
+                          $pagos->childNodes
+                          as $pago
+                      ) {
+                          if (
+                              !$pago instanceof
+                                  DOMElement ||
+                              $pago->localName !==
+                                  'pago'
+                          ) {
+                              continue;
+                          }
+
+                          $data['pagos'][] = [
+                              'forma_pago' =>
+                                  $this->text(
+                                      $pago,
+                                      'formaPago'
+                                  ),
+                              'total' =>
+                                  $this->text(
+                                      $pago,
+                                      'total'
+                                  ),
+                              'plazo' =>
+                                  $this->text(
+                                      $pago,
+                                      'plazo'
+                                  ),
+                              'unidad_tiempo' =>
+                                  $this->text(
+                                      $pago,
+                                      'unidadTiempo'
+                                  ),
+                          ];
+                      }
+                  }
+
+                  $infoAdicional =
+                      $this->first(
+                          $root,
+                          'infoAdicional'
+                      );
+
+                  if (
+                      $infoAdicional instanceof
+                      DOMElement
+                  ) {
+                      foreach (
+                          $infoAdicional->childNodes
+                          as $field
+                      ) {
+                          if (
+                              !$field instanceof
+                                  DOMElement ||
+                              $field->localName !==
+                                  'campoAdicional'
+                          ) {
+                              continue;
+                          }
+
+                          $name = trim(
+                              $field->getAttribute(
+                                  'nombre'
+                              )
+                          );
+
+                          $value = trim(
+                              (string)
+                              $field->textContent
+                          );
+
+                          if ($name === '') {
+                              continue;
+                          }
+
+                          $data['adicionales'][] = [
+                              'nombre' => $name,
+                              'valor' => $value,
+                          ];
+
+                          if (
+                              mb_strtolower(
+                                  $name,
+                                  'UTF-8'
+                              ) ===
+                              mb_strtolower(
+                                  'RUC Proveedor',
+                                  'UTF-8'
+                              )
+                          ) {
+                              $data['ruc_proveedor'] =
+                                  $value;
+                          }
+                      }
+                  }
+
+                  return $data;
+              }
+
+              private function first(
+                  ?DOMElement $context,
+                  string $localName
+              ): ?DOMElement {
+                  if (!$context) {
+                      return null;
+                  }
+
+                  foreach (
+                      $context
+                          ->getElementsByTagName('*')
+                      as $node
+                  ) {
+                      if (
+                          $node instanceof
+                              DOMElement &&
+                          $node->localName ===
+                              $localName
+                      ) {
+                          return $node;
+                      }
+                  }
+
+                  return null;
+              }
+
+              private function text(
+                  ?DOMElement $context,
+                  string $localName
+              ): ?string {
+                  $node =
+                      $this->first(
+                          $context,
+                          $localName
+                      );
+
+                  if (!$node) {
+                      return null;
+                  }
+
+                  $value = trim(
+                      (string)$node->textContent
+                  );
+
+                  return $value !== ''
+                      ? $value
+                      : null;
+              }
+          }
+          '''
+
+          files["src/Pdf/ShadowRidePdf.php"] = r'''<?php
+          declare(strict_types=1);
+
+          namespace RealmedicFE\Pdf;
+
+          final class ShadowRidePdf
+          {
+              private const BLUE_R = 27;
+              private const BLUE_G = 112;
+              private const BLUE_B = 165;
+
+              private float $y = 0.0;
+
+              public function render(
+                  array $data,
+                  array $context = []
+              ): string {
+                  $pdf = new SimplePdf();
+                  $pdf->addPage();
+
+                  $this->drawHeader(
+                      $pdf,
+                      $data,
+                      $context
+                  );
+
+                  $this->drawCustomer(
+                      $pdf,
+                      $data
+                  );
+
+                  $this->drawDetailTable(
+                      $pdf,
+                      $data
+                  );
+
+                  $this->drawBottomBlocks(
+                      $pdf,
+                      $data,
+                      $context
+                  );
+
+                  $this->drawFooter(
+                      $pdf,
+                      $context
+                  );
+
+                  return $pdf->output();
+              }
+
+              private function drawHeader(
+                  SimplePdf $pdf,
+                  array $data,
+                  array $context
+              ): void {
+                  $this->drawLogo(
+                      $pdf,
+                      10,
+                      12
+                  );
+
+                  $leftX = 10.0;
+                  $leftY = 40.0;
+                  $leftW = 90.0;
+                  $leftH = 35.0;
+
+                  $pdf->rect(
+                      $leftX,
+                      $leftY,
+                      $leftW,
+                      $leftH
+                  );
+
+                  $issuerName =
+                      (string)(
+                          $data['razon_social']
+                          ?? 'INTERMEDICENTER S.A.'
+                      );
+
+                  $pdf->text(
+                      12,
+                      46,
+                      $issuerName,
+                      9,
+                      true
+                  );
+
+                  $y = 52.0;
+
+                  $y = $this->compactField(
+                      $pdf,
+                      12,
+                      $y,
+                      85,
+                      'Dir Matriz',
+                      (string)(
+                          $data['dir_matriz']
+                          ?? '-'
+                      )
+                  );
+
+                  if (!empty(
+                      $data['dir_establecimiento']
+                  )) {
+                      $y = $this->compactField(
+                          $pdf,
+                          12,
+                          $y,
+                          85,
+                          'Dir Sucursal',
+                          (string)
+                          $data['dir_establecimiento']
+                      );
+                  }
+
+                  $email =
+                      $this->additionalValue(
+                          $data,
+                          [
+                              'email',
+                              'e-mail',
+                              'correo',
+                              'correo electronico',
+                          ]
+                      );
+
+                  if ($email !== null) {
+                      $y = $this->compactField(
+                          $pdf,
+                          12,
+                          $y,
+                          85,
+                          'e-mail',
+                          $email
+                      );
+                  }
+
+                  $obligado =
+                      (string)(
+                          $data[
+                              'obligado_contabilidad'
+                          ] ?? '-'
+                      );
+
+                  $this->compactField(
+                      $pdf,
+                      12,
+                      $y,
+                      85,
+                      'OBLIGADO A LLEVAR CONTABILIDAD',
+                      $obligado
+                  );
+
+                  $boxX = 104.0;
+                  $boxY = 8.0;
+                  $boxW = 96.0;
+                  $boxH = 67.0;
+
+                  $pdf->rect(
+                      $boxX,
+                      $boxY,
+                      $boxW,
+                      $boxH
+                  );
+
+                  $pdf->text(
+                      106,
+                      14,
+                      'R.U.C.: ' .
+                      (string)($data['ruc'] ?? '-'),
+                      8,
+                      true
+                  );
+
+                  $pdf->text(
+                      106,
+                      22,
+                      'FACTURA',
+                      16,
+                      true
+                  );
+
+                  $pdf->text(
+                      106,
+                      29,
+                      'No. ' .
+                      (string)(
+                          $data['numero_documento']
+                          ?? '-'
+                      ),
+                      11,
+                      true
+                  );
+
+                  $pdf->text(
+                      106,
+                      36,
+                      'NUMERO AUTORIZACION',
+                      7,
+                      true
+                  );
+
+                  $pdf->textRgb(
+                      106,
+                      41,
+                      'PENDIENTE - PRUEBA SHADOW',
+                      7.5,
+                      true,
+                      176,
+                      74,
+                      0
+                  );
+
+                  $pdf->text(
+                      106,
+                      47,
+                      'FECHA Y HORA AUTORIZACION:',
+                      6.5,
+                      true
+                  );
+
+                  $pdf->text(
+                      156,
+                      47,
+                      'PENDIENTE',
+                      6.5
+                  );
+
+                  $pdf->text(
+                      106,
+                      52,
+                      'AMBIENTE:',
+                      6.5,
+                      true
+                  );
+
+                  $pdf->text(
+                      130,
+                      52,
+                      $this->environmentLabel(
+                          $data['ambiente']
+                          ?? null
+                      ),
+                      6.5
+                  );
+
+                  $pdf->text(
+                      106,
+                      57,
+                      'EMISION:',
+                      6.5,
+                      true
+                  );
+
+                  $pdf->text(
+                      130,
+                      57,
+                      $this->emissionLabel(
+                          $data['tipo_emision']
+                          ?? null
+                      ),
+                      6.5
+                  );
+
+                  $pdf->text(
+                      106,
+                      62,
+                      'CLAVE DE ACCESO',
+                      7.5,
+                      true
+                  );
+
+                  $key = preg_replace(
+                      '/\D/',
+                      '',
+                      (string)(
+                          $data['clave_acceso']
+                          ?? ''
+                      )
+                  ) ?? '';
+
+                  if ($key !== '') {
+                      $this->drawCode128B(
+                          $pdf,
+                          $key,
+                          107,
+                          64.5,
+                          88,
+                          6.5
+                      );
+
+                      $pdf->text(
+                          107,
+                          73,
+                          $key,
+                          5.3
+                      );
+                  }
+
+                  $this->drawShadowStamp(
+                      $pdf,
+                      10,
+                      78,
+                      190,
+                      $context
+                  );
+              }
+
+              private function drawLogo(
+                  SimplePdf $pdf,
+                  float $x,
+                  float $y
+              ): void {
+                  $pdf->rectRgb(
+                      $x,
+                      $y + 5,
+                      13,
+                      6,
+                      self::BLUE_R,
+                      self::BLUE_G,
+                      self::BLUE_B
+                  );
+
+                  $pdf->rectRgb(
+                      $x + 3.5,
+                      $y + 1.5,
+                      6,
+                      13,
+                      self::BLUE_R,
+                      self::BLUE_G,
+                      self::BLUE_B
+                  );
+
+                  $pdf->textRgb(
+                      $x + 17,
+                      $y + 6,
+                      'Clinica',
+                      9,
+                      true,
+                      self::BLUE_R,
+                      self::BLUE_G,
+                      self::BLUE_B
+                  );
+
+                  $pdf->textRgb(
+                      $x + 17,
+                      $y + 17,
+                      'Realmedic',
+                      23,
+                      true,
+                      self::BLUE_R,
+                      self::BLUE_G,
+                      self::BLUE_B
+                  );
+              }
+
+              private function drawShadowStamp(
+                  SimplePdf $pdf,
+                  float $x,
+                  float $y,
+                  float $w,
+                  array $context
+              ): void {
+                  $pdf->rect(
+                      $x,
+                      $y,
+                      $w,
+                      6,
+                      true,
+                      0.95
+                  );
+
+                  $state =
+                      !empty($context['signed'])
+                          ? 'FIRMA XAdES LOCAL: SI'
+                          : 'FIRMA XAdES LOCAL: PENDIENTE';
+
+                  $pdf->textRgb(
+                      $x + 2,
+                      $y + 4.2,
+                      'PREVISUALIZACION SHADOW - NO AUTORIZADO POR EL SRI',
+                      6.8,
+                      true,
+                      176,
+                      74,
+                      0
+                  );
+
+                  $pdf->rightText(
+                      $x + $w - 2,
+                      $y + 4.2,
+                      $state,
+                      6.2,
+                      true
+                  );
+              }
+
+              private function drawCustomer(
+                  SimplePdf $pdf,
+                  array $data
+              ): void {
+                  $y = 87.0;
+
+                  $pdf->rect(
+                      10,
+                      $y,
+                      190,
+                      19
+                  );
+
+                  $pdf->text(
+                      12,
+                      $y + 5,
+                      'Razon Social / Nombres y Apellidos:',
+                      6.5,
+                      true
+                  );
+
+                  $pdf->text(
+                      67,
+                      $y + 5,
+                      (string)(
+                          $data[
+                              'razon_social_comprador'
+                          ] ?? '-'
+                      ),
+                      7.5,
+                      true
+                  );
+
+                  $pdf->text(
+                      143,
+                      $y + 5,
+                      'Identificacion:',
+                      6.5,
+                      true
+                  );
+
+                  $pdf->text(
+                      165,
+                      $y + 5,
+                      (string)(
+                          $data[
+                              'identificacion_comprador'
+                          ] ?? '-'
+                      ),
+                      7
+                  );
+
+                  $pdf->line(
+                      10,
+                      $y + 9.5,
+                      200,
+                      $y + 9.5
+                  );
+
+                  $pdf->text(
+                      12,
+                      $y + 15,
+                      'Fecha Emision:',
+                      6.5,
+                      true
+                  );
+
+                  $pdf->text(
+                      35,
+                      $y + 15,
+                      (string)(
+                          $data['fecha_emision']
+                          ?? '-'
+                      ),
+                      7
+                  );
+
+                  $pdf->text(
+                      143,
+                      $y + 15,
+                      'Guia Remision:',
+                      6.5,
+                      true
+                  );
+
+                  $pdf->text(
+                      165,
+                      $y + 15,
+                      '-',
+                      7
+                  );
+
+                  $this->y = $y + 22;
+              }
+
+              private function drawDetailTable(
+                  SimplePdf $pdf,
+                  array $data
+              ): void {
+                  $columns = [
+                      10,
+                      28,
+                      42,
+                      116,
+                      142,
+                      162,
+                      180,
+                      200,
+                  ];
+
+                  $headers = [
+                      'CODIGO',
+                      'CANT.',
+                      'PRODUCTO',
+                      'DET. ADIC.',
+                      'PRECIO UNIT.',
+                      'DESCUENTO',
+                      'TOTAL',
+                  ];
+
+                  $this->drawDetailHeader(
+                      $pdf,
+                      $columns,
+                      $headers
+                  );
+
+                  $details =
+                      $data['detalles'] ?? [];
+
+                  if (!$details) {
+                      $pdf->text(
+                          12,
+                          $this->y + 5,
+                          'Sin detalles disponibles.',
+                          7
+                      );
+                      $this->y += 9;
+                      return;
+                  }
+
+                  foreach (
+                      $details as $detail
+                  ) {
+                      $description =
+                          (string)(
+                              $detail[
+                                  'descripcion'
+                              ] ?? ''
+                          );
+
+                      $descriptionLines =
+                          $pdf->wrap(
+                              $description,
+                              70,
+                              6.4
+                          );
+
+                      $rowHeight =
+                          max(
+                              7.0,
+                              min(
+                                  4,
+                                  count(
+                                      $descriptionLines
+                                  )
+                              ) * 3.1 + 2
+                          );
+
+                      if (
+                          $this->y +
+                          $rowHeight >
+                          183
+                      ) {
+                          $pdf->addPage();
+
+                          $this->drawContinuationHeader(
+                              $pdf,
+                              $data
+                          );
+
+                          $this->y = 29;
+
+                          $this->drawDetailHeader(
+                              $pdf,
+                              $columns,
+                              $headers
+                          );
+                      }
+
+                      $top = $this->y;
+
+                      for (
+                          $i = 1;
+                          $i < count($columns) - 1;
+                          $i++
+                      ) {
+                          $pdf->line(
+                              $columns[$i],
+                              $top,
+                              $columns[$i],
+                              $top + $rowHeight
+                          );
+                      }
+
+                      $pdf->line(
+                          10,
+                          $top + $rowHeight,
+                          200,
+                          $top + $rowHeight
+                      );
+
+                      $code =
+                          (string)(
+                              $detail[
+                                  'codigo_principal'
+                              ] ??
+                              $detail[
+                                  'codigo_auxiliar'
+                              ] ??
+                              '-'
+                          );
+
+                      $pdf->text(
+                          11,
+                          $top + 4.5,
+                          $code,
+                          6.2
+                      );
+
+                      $pdf->text(
+                          29,
+                          $top + 4.5,
+                          $this->quantity(
+                              $detail[
+                                  'cantidad'
+                              ] ?? null
+                          ),
+                          6.2
+                      );
+
+                      $lineY =
+                          $top + 4.2;
+
+                      foreach (
+                          array_slice(
+                              $descriptionLines,
+                              0,
+                              4
+                          )
+                          as $line
+                      ) {
+                          $pdf->text(
+                              43,
+                              $lineY,
+                              $line,
+                              6.3
+                          );
+
+                          $lineY += 3.0;
+                      }
+
+                      $pdf->text(
+                          118,
+                          $top + 4.5,
+                          '-',
+                          6.2
+                      );
+
+                      $pdf->rightText(
+                          160,
+                          $top + 4.5,
+                          $this->money(
+                              $detail[
+                                  'precio_unitario'
+                              ] ?? null
+                          ),
+                          6.3
+                      );
+
+                      $pdf->rightText(
+                          179,
+                          $top + 4.5,
+                          $this->money(
+                              $detail[
+                                  'descuento'
+                              ] ?? null
+                          ),
+                          6.3
+                      );
+
+                      $pdf->rightText(
+                          198,
+                          $top + 4.5,
+                          $this->money(
+                              $detail[
+                                  'precio_total_sin_impuesto'
+                              ] ?? null
+                          ),
+                          6.5,
+                          true
+                      );
+
+                      $this->y +=
+                          $rowHeight;
+                  }
+
+                  $this->y += 3;
+              }
+
+              private function drawDetailHeader(
+                  SimplePdf $pdf,
+                  array $columns,
+                  array $headers
+              ): void {
+                  $pdf->rect(
+                      10,
+                      $this->y,
+                      190,
+                      8,
+                      true,
+                      0.93
+                  );
+
+                  $pdf->rect(
+                      10,
+                      $this->y,
+                      190,
+                      8
+                  );
+
+                  for (
+                      $i = 1;
+                      $i < count($columns) - 1;
+                      $i++
+                  ) {
+                      $pdf->line(
+                          $columns[$i],
+                          $this->y,
+                          $columns[$i],
+                          $this->y + 8
+                      );
+                  }
+
+                  $xText = [
+                      11,
+                      29,
+                      43,
+                      117,
+                      143,
+                      163,
+                      181,
+                  ];
+
+                  foreach (
+                      $headers as $i => $header
+                  ) {
+                      $pdf->text(
+                          $xText[$i],
+                          $this->y + 5.3,
+                          $header,
+                          5.9,
+                          true
+                      );
+                  }
+
+                  $this->y += 8;
+              }
+
+              private function drawBottomBlocks(
+                  SimplePdf $pdf,
+                  array $data,
+                  array $context
+              ): void {
+                  if ($this->y > 190) {
+                      $pdf->addPage();
+
+                      $this->drawContinuationHeader(
+                          $pdf,
+                          $data
+                      );
+
+                      $this->y = 30;
+                  }
+
+                  $top = $this->y;
+                  $leftX = 10.0;
+                  $leftW = 104.0;
+                  $rightX = 117.0;
+                  $rightW = 83.0;
+
+                  $summary =
+                      $this->taxSummary($data);
+
+                  $totalsRows = [
+                      [
+                          'SUBTOTAL 15%',
+                          $summary['subtotal_15'],
+                      ],
+                      [
+                          'SUBTOTAL 0%',
+                          $summary['subtotal_0'],
+                      ],
+                      [
+                          'SUBTOTAL NO OBJETO IVA',
+                          $summary[
+                              'subtotal_no_objeto'
+                          ],
+                      ],
+                      [
+                          'SUBTOTAL EXENTO IVA',
+                          $summary[
+                              'subtotal_exento'
+                          ],
+                      ],
+                      [
+                          'SUBTOTAL SIN IMPUESTOS',
+                          $data[
+                              'total_sin_impuestos'
+                          ] ?? 0,
+                      ],
+                      [
+                          'DESCUENTO',
+                          $data[
+                              'total_descuento'
+                          ] ?? 0,
+                      ],
+                      [
+                          'ICE',
+                          $summary['ice'],
+                      ],
+                      [
+                          'IVA',
+                          $summary['iva'],
+                      ],
+                      [
+                          'PROPINA',
+                          $data['propina'] ?? 0,
+                      ],
+                      [
+                          'VALOR TOTAL',
+                          $data[
+                              'importe_total'
+                          ] ?? 0,
+                      ],
+                      [
+                          'VALOR A PAGAR',
+                          $data[
+                              'importe_total'
+                          ] ?? 0,
+                      ],
+                  ];
+
+                  $rowH = 5.3;
+                  $totalsH =
+                      count($totalsRows) *
+                      $rowH;
+
+                  $pdf->rect(
+                      $rightX,
+                      $top,
+                      $rightW,
+                      $totalsH
+                  );
+
+                  foreach (
+                      $totalsRows as
+                      $index => $row
+                  ) {
+                      $rowY =
+                          $top +
+                          $index *
+                          $rowH;
+
+                      if (
+                          $index ===
+                          count($totalsRows) - 1
+                      ) {
+                          $pdf->rect(
+                              $rightX,
+                              $rowY,
+                              $rightW,
+                              $rowH,
+                              true,
+                              0.90
+                          );
+                      }
+
+                      if ($index > 0) {
+                          $pdf->line(
+                              $rightX,
+                              $rowY,
+                              $rightX + $rightW,
+                              $rowY
+                          );
+                      }
+
+                      $pdf->line(
+                          $rightX + 57,
+                          $rowY,
+                          $rightX + 57,
+                          $rowY + $rowH
+                      );
+
+                      $pdf->text(
+                          $rightX + 2,
+                          $rowY + 3.7,
+                          $row[0],
+                          6.0,
+                          $index ===
+                          count(
+                              $totalsRows
+                          ) - 1
+                      );
+
+                      $pdf->text(
+                          $rightX + 59,
+                          $rowY + 3.7,
+                          '$',
+                          6.0,
+                          true
+                      );
+
+                      $pdf->rightText(
+                          $rightX +
+                          $rightW - 2,
+                          $rowY + 3.7,
+                          $this->money(
+                              $row[1]
+                          ),
+                          6.3,
+                          true
+                      );
+                  }
+
+                  $infoH =
+                      min(
+                          35.0,
+                          max(
+                              24.0,
+                              $totalsH - 19.0
+                          )
+                      );
+
+                  $pdf->rect(
+                      $leftX,
+                      $top,
+                      $leftW,
+                      $infoH
+                  );
+
+                  $pdf->rect(
+                      $leftX,
+                      $top,
+                      $leftW,
+                      6,
+                      true,
+                      0.93
+                  );
+
+                  $pdf->text(
+                      $leftX + 2,
+                      $top + 4.2,
+                      'Informacion Adicional',
+                      6.5,
+                      true
+                  );
+
+                  $infoY =
+                      $top + 9;
+
+                  $additional =
+                      $this->filteredAdditional(
+                          $data
+                      );
+
+                  foreach (
+                      array_slice(
+                          $additional,
+                          0,
+                          7
+                      ) as $field
+                  ) {
+                      if (
+                          $infoY >
+                          $top +
+                          $infoH - 2
+                      ) {
+                          break;
+                      }
+
+                      $pdf->text(
+                          $leftX + 2,
+                          $infoY,
+                          (string)
+                          $field['nombre'],
+                          5.7,
+                          true
+                      );
+
+                      $pdf->wrappedText(
+                          $leftX + 31,
+                          $infoY,
+                          $leftW - 34,
+                          (string)
+                          $field['valor'],
+                          5.8,
+                          3.0,
+                          false,
+                          2
+                      );
+
+                      $infoY += 4.5;
+                  }
+
+                  $paymentY =
+                      $top + $infoH + 2;
+
+                  $paymentH =
+                      max(
+                          15.0,
+                          $totalsH -
+                          $infoH -
+                          2
+                      );
+
+                  $pdf->rect(
+                      $leftX,
+                      $paymentY,
+                      $leftW,
+                      $paymentH
+                  );
+
+                  $this->drawPaymentHeader(
+                      $pdf,
+                      $leftX,
+                      $paymentY,
+                      $leftW
+                  );
+
+                  $payRowY =
+                      $paymentY + 9;
+
+                  $payments =
+                      $data['pagos'] ?? [];
+
+                  if (!$payments) {
+                      $payments = [[
+                          'forma_pago' => null,
+                          'total' =>
+                              $data[
+                                  'importe_total'
+                              ] ?? null,
+                          'plazo' => null,
+                          'unidad_tiempo' => null,
+                      ]];
+                  }
+
+                  foreach (
+                      array_slice(
+                          $payments,
+                          0,
+                          2
+                      ) as $payment
+                  ) {
+                      $form =
+                          $this->paymentLabel(
+                              $payment[
+                                  'forma_pago'
+                              ] ?? null
+                          );
+
+                      $pdf->wrappedText(
+                          $leftX + 1,
+                          $payRowY,
+                          46,
+                          $form,
+                          5.4,
+                          2.8,
+                          false,
+                          2
+                      );
+
+                      $pdf->rightText(
+                          $leftX + 65,
+                          $payRowY,
+                          $this->money(
+                              $payment[
+                                  'total'
+                              ] ?? null
+                          ),
+                          5.7
+                      );
+
+                      $pdf->text(
+                          $leftX + 73,
+                          $payRowY,
+                          (string)(
+                              $payment[
+                                  'plazo'
+                              ] ?? '0'
+                          ),
+                          5.7
+                      );
+
+                      $pdf->text(
+                          $leftX + 86,
+                          $payRowY,
+                          (string)(
+                              $payment[
+                                  'unidad_tiempo'
+                              ] ?? 'dias'
+                          ),
+                          5.7
+                      );
+
+                      $payRowY += 6;
+                  }
+
+                  $this->y =
+                      $top +
+                      max(
+                          $totalsH,
+                          $infoH +
+                          2 +
+                          $paymentH
+                      ) +
+                      4;
+              }
+
+              private function drawPaymentHeader(
+                  SimplePdf $pdf,
+                  float $x,
+                  float $y,
+                  float $w
+              ): void {
+                  $pdf->rect(
+                      $x,
+                      $y,
+                      $w,
+                      6,
+                      true,
+                      0.93
+                  );
+
+                  $cuts = [
+                      $x + 49,
+                      $x + 67,
+                      $x + 83,
+                  ];
+
+                  foreach ($cuts as $cut) {
+                      $pdf->line(
+                          $cut,
+                          $y,
+                          $cut,
+                          $y + 6
+                      );
+                  }
+
+                  $pdf->text(
+                      $x + 2,
+                      $y + 4.2,
+                      'FORMA DE PAGO',
+                      5.8,
+                      true
+                  );
+
+                  $pdf->text(
+                      $x + 51,
+                      $y + 4.2,
+                      'VALOR',
+                      5.8,
+                      true
+                  );
+
+                  $pdf->text(
+                      $x + 69,
+                      $y + 4.2,
+                      'PLAZO',
+                      5.8,
+                      true
+                  );
+
+                  $pdf->text(
+                      $x + 85,
+                      $y + 4.2,
+                      'TIEMPO',
+                      5.8,
+                      true
+                  );
+              }
+
+              private function drawFooter(
+                  SimplePdf $pdf,
+                  array $context
+              ): void {
+                  $footerY =
+                      min(
+                          290.0,
+                          max(
+                              282.0,
+                              $this->y + 2
+                          )
+                      );
+
+                  $pdf->line(
+                      10,
+                      $footerY - 4,
+                      200,
+                      $footerY - 4
+                  );
+
+                  $pdf->textRgb(
+                      10,
+                      $footerY,
+                      'REALMEDIC FE - PREVISUALIZACION DE LABORATORIO',
+                      5.5,
+                      true,
+                      176,
+                      74,
+                      0
+                  );
+
+                  $pdf->rightText(
+                      200,
+                      $footerY,
+                      'Pagina 1',
+                      5.5
+                  );
+              }
+
+              private function drawContinuationHeader(
+                  SimplePdf $pdf,
+                  array $data
+              ): void {
+                  $pdf->textRgb(
+                      10,
+                      13,
+                      'Clinica Realmedic',
+                      13,
+                      true,
+                      self::BLUE_R,
+                      self::BLUE_G,
+                      self::BLUE_B
+                  );
+
+                  $pdf->text(
+                      10,
+                      20,
+                      'FACTURA ' .
+                      (string)(
+                          $data[
+                              'numero_documento'
+                          ] ?? ''
+                      ) .
+                      ' - CONTINUACION',
+                      8,
+                      true
+                  );
+
+                  $pdf->rightText(
+                      200,
+                      20,
+                      'PREVISUALIZACION SHADOW',
+                      6.5,
+                      true
+                  );
+              }
+
+              private function compactField(
+                  SimplePdf $pdf,
+                  float $x,
+                  float $y,
+                  float $width,
+                  string $label,
+                  string $value
+              ): float {
+                  $pdf->text(
+                      $x,
+                      $y,
+                      $label . ':',
+                      6.1,
+                      true
+                  );
+
+                  $end =
+                      $pdf->wrappedText(
+                          $x + 24,
+                          $y,
+                          $width - 24,
+                          $value !== ''
+                              ? $value
+                              : '-',
+                          6.1,
+                          3.0,
+                          false,
+                          2
+                      );
+
+                  return
+                      max(
+                          $y + 4.2,
+                          $end + 0.7
+                      );
+              }
+
+              private function filteredAdditional(
+                  array $data
+              ): array {
+                  $rows = [];
+                  $seen = [];
+
+                  foreach (
+                      $data[
+                          'adicionales'
+                      ] ?? [] as $field
+                  ) {
+                      $name = trim(
+                          (string)(
+                              $field[
+                                  'nombre'
+                              ] ?? ''
+                          )
+                      );
+
+                      $value = trim(
+                          (string)(
+                              $field[
+                                  'valor'
+                              ] ?? ''
+                          )
+                      );
+
+                      if (
+                          $name === '' ||
+                          $value === ''
+                      ) {
+                          continue;
+                      }
+
+                      $key =
+                          mb_strtolower(
+                              preg_replace(
+                                  '/\s+/u',
+                                  ' ',
+                                  $name
+                              ) ?? $name,
+                              'UTF-8'
+                          );
+
+                      if (isset($seen[$key])) {
+                          continue;
+                      }
+
+                      $seen[$key] = true;
+
+                      $rows[] = [
+                          'nombre' =>
+                              $this->friendlyAdditionalLabel(
+                                  $name
+                              ),
+                          'valor' => $value,
+                      ];
+                  }
+
+                  if (
+                      !empty(
+                          $data[
+                              'ruc_proveedor'
+                          ]
+                      )
+                  ) {
+                      $providerExists = false;
+
+                      foreach (
+                          $rows as $row
+                      ) {
+                          if (
+                              mb_strtolower(
+                                  $row['nombre'],
+                                  'UTF-8'
+                              ) ===
+                              mb_strtolower(
+                                  'RUC PROVEEDOR',
+                                  'UTF-8'
+                              )
+                          ) {
+                              $providerExists = true;
+                              break;
+                          }
+                      }
+
+                      if (!$providerExists) {
+                          $rows[] = [
+                              'nombre' =>
+                                  'RUC PROVEEDOR',
+                              'valor' =>
+                                  (string)
+                                  $data[
+                                      'ruc_proveedor'
+                                  ],
+                          ];
+                      }
+                  }
+
+                  return $rows;
+              }
+
+              private function friendlyAdditionalLabel(
+                  string $name
+              ): string {
+                  $normalized =
+                      mb_strtolower(
+                          trim($name),
+                          'UTF-8'
+                      );
+
+                  return match ($normalized) {
+                      'email',
+                      'e-mail',
+                      'correo',
+                      'correo electronico' =>
+                          'EMAIL',
+                      'direccion',
+                      'dirección' =>
+                          'DIRECCION',
+                      'telefono',
+                      'teléfono' =>
+                          'TELEFONO',
+                      'formapago',
+                      'forma pago' =>
+                          'FORMA PAGO',
+                      'ruc proveedor' =>
+                          'RUC PROVEEDOR',
+                      default =>
+                          mb_strtoupper(
+                              $name,
+                              'UTF-8'
+                          ),
+                  };
+              }
+
+              private function additionalValue(
+                  array $data,
+                  array $names
+              ): ?string {
+                  $wanted = array_map(
+                      static fn(string $name) =>
+                          mb_strtolower(
+                              $name,
+                              'UTF-8'
+                          ),
+                      $names
+                  );
+
+                  foreach (
+                      $data[
+                          'adicionales'
+                      ] ?? [] as $field
+                  ) {
+                      $name =
+                          mb_strtolower(
+                              trim(
+                                  (string)(
+                                      $field[
+                                          'nombre'
+                                      ] ?? ''
+                                  )
+                              ),
+                              'UTF-8'
+                          );
+
+                      if (
+                          in_array(
+                              $name,
+                              $wanted,
+                              true
+                          )
+                      ) {
+                          $value = trim(
+                              (string)(
+                                  $field[
+                                      'valor'
+                                  ] ?? ''
+                              )
+                          );
+
+                          return
+                              $value !== ''
+                                  ? $value
+                                  : null;
+                      }
+                  }
+
+                  return null;
+              }
+
+              private function taxSummary(
+                  array $data
+              ): array {
+                  $summary = [
+                      'subtotal_15' => 0.0,
+                      'subtotal_0' => 0.0,
+                      'subtotal_no_objeto' =>
+                          0.0,
+                      'subtotal_exento' => 0.0,
+                      'iva' => 0.0,
+                      'ice' => 0.0,
+                  ];
+
+                  foreach (
+                      $data[
+                          'impuestos'
+                      ] ?? [] as $tax
+                  ) {
+                      $code =
+                          (string)(
+                              $tax['codigo']
+                              ?? ''
+                          );
+
+                      $pct =
+                          (string)(
+                              $tax[
+                                  'codigo_porcentaje'
+                              ] ?? ''
+                          );
+
+                      $base = (float)(
+                          $tax[
+                              'base_imponible'
+                          ] ?? 0
+                      );
+
+                      $value = (float)(
+                          $tax['valor']
+                          ?? 0
+                      );
+
+                      if ($code === '2') {
+                          if ($pct === '0') {
+                              $summary[
+                                  'subtotal_0'
+                              ] += $base;
+                          } elseif ($pct === '6') {
+                              $summary[
+                                  'subtotal_no_objeto'
+                              ] += $base;
+                          } elseif ($pct === '7') {
+                              $summary[
+                                  'subtotal_exento'
+                              ] += $base;
+                          } elseif (
+                              $pct === '4' ||
+                              (
+                                  $base > 0 &&
+                                  abs(
+                                      ($value /
+                                          $base) *
+                                          100 -
+                                      15
+                                  ) < 0.2
+                              )
+                          ) {
+                              $summary[
+                                  'subtotal_15'
+                              ] += $base;
+                          }
+
+                          $summary['iva'] +=
+                              $value;
+                      } elseif ($code === '3') {
+                          $summary['ice'] +=
+                              $value;
+                      }
+                  }
+
+                  return $summary;
+              }
+
+              private function environmentLabel(
+                  mixed $value
+              ): string {
+                  return match (
+                      trim((string)$value)
+                  ) {
+                      '1' => 'Pruebas',
+                      '2' => 'Produccion',
+                      default => 'Produccion',
+                  };
+              }
+
+              private function emissionLabel(
+                  mixed $value
+              ): string {
+                  return match (
+                      trim((string)$value)
+                  ) {
+                      '1' => 'Normal',
+                      default => 'Normal',
+                  };
+              }
+
+              private function paymentLabel(
+                  mixed $code
+              ): string {
+                  $code =
+                      trim((string)$code);
+
+                  return match ($code) {
+                      '01' =>
+                          'SIN UTILIZACION DEL SISTEMA FINANCIERO',
+                      '15' =>
+                          'COMPENSACION DE DEUDAS',
+                      '16' =>
+                          'TARJETA DE DEBITO',
+                      '17' =>
+                          'DINERO ELECTRONICO',
+                      '18' =>
+                          'TARJETA PREPAGO',
+                      '19' =>
+                          'TARJETA DE CREDITO',
+                      '20' =>
+                          'OTROS CON UTILIZACION DEL SISTEMA FINANCIERO',
+                      '21' =>
+                          'ENDOSO DE TITULOS',
+                      default =>
+                          $code !== ''
+                              ? $code
+                              : 'NO INFORMADA',
+                  };
+              }
+
+              private function drawCode128B(
+                  SimplePdf $pdf,
+                  string $text,
+                  float $x,
+                  float $y,
+                  float $width,
+                  float $height
+              ): void {
+                  $patterns = [
+                      '212222','222122','222221','121223','121322','131222',
+                      '122213','122312','132212','221213','221312','231212',
+                      '112232','122132','122231','113222','123122','123221',
+                      '223211','221132','221231','213212','223112','312131',
+                      '311222','321122','321221','312212','322112','322211',
+                      '212123','212321','232121','111323','131123','131321',
+                      '112313','132113','132311','211313','231113','231311',
+                      '112133','112331','132131','113123','113321','133121',
+                      '313121','211331','231131','213113','213311','213131',
+                      '311123','311321','331121','312113','312311','332111',
+                      '314111','221411','431111','111224','111422','121124',
+                      '121421','141122','141221','112214','112412','122114',
+                      '122411','142112','142211','241211','221114','413111',
+                      '241112','134111','111242','121142','121241','114212',
+                      '124112','124211','411212','421112','421211','212141',
+                      '214121','412121','111143','111341','131141','114113',
+                      '114311','411113','411311','113141','114131','311141',
+                      '411131','211412','211214','211232','2331112',
+                  ];
+
+                  $values = [104];
+                  $checksum = 104;
+                  $position = 1;
+
+                  foreach (
+                      str_split($text)
+                      as $char
+                  ) {
+                      $ord = ord($char);
+
+                      if (
+                          $ord < 32 ||
+                          $ord > 126
+                      ) {
+                          continue;
+                      }
+
+                      $value =
+                          $ord - 32;
+
+                      $values[] =
+                          $value;
+
+                      $checksum +=
+                          $value *
+                          $position;
+
+                      $position++;
+                  }
+
+                  $values[] =
+                      $checksum % 103;
+
+                  $values[] = 106;
+
+                  $modules = 0;
+
+                  foreach (
+                      $values as $value
+                  ) {
+                      foreach (
+                          str_split(
+                              $patterns[$value]
+                          ) as $part
+                      ) {
+                          $modules +=
+                              (int)$part;
+                      }
+                  }
+
+                  if ($modules <= 0) {
+                      return;
+                  }
+
+                  $moduleWidth =
+                      $width /
+                      $modules;
+
+                  $cursor = $x;
+
+                  foreach (
+                      $values as $value
+                  ) {
+                      $bars =
+                          str_split(
+                              $patterns[$value]
+                          );
+
+                      $black = true;
+
+                      foreach (
+                          $bars as $part
+                      ) {
+                          $partWidth =
+                              (int)$part *
+                              $moduleWidth;
+
+                          if ($black) {
+                              $pdf->rect(
+                                  $cursor,
+                                  $y,
+                                  $partWidth,
+                                  $height,
+                                  true,
+                                  0
+                              );
+                          }
+
+                          $cursor +=
+                              $partWidth;
+
+                          $black = !$black;
+                      }
+                  }
+              }
+
+              private function money(
+                  mixed $value
+              ): string {
+                  if (
+                      $value === null ||
+                      $value === ''
+                  ) {
+                      return '0.00';
+                  }
+
+                  if (is_numeric($value)) {
+                      return number_format(
+                          (float)$value,
+                          2,
+                          '.',
+                          ''
+                      );
+                  }
+
+                  return (string)$value;
+              }
+
+              private function quantity(
+                  mixed $value
+              ): string {
+                  if (
+                      $value === null ||
+                      $value === ''
+                  ) {
+                      return '-';
+                  }
+
+                  if (is_numeric($value)) {
+                      return rtrim(
+                          rtrim(
+                              number_format(
+                                  (float)$value,
+                                  4,
+                                  '.',
+                                  ''
+                              ),
+                              '0'
+                          ),
+                          '.'
+                      );
+                  }
+
+                  return (string)$value;
+              }
+          }
+          '''
+
+          files["docs/CHANGELOG_0.4.2.md"] = r'''# REALMEDIC FE 0.4.2 — RIDE Realmedic
+
+          Rediseña por completo la previsualización PDF/RIDE de Shadow.
+
+          ## Cambios
+
+          - Diseño A4 compacto inspirado en el RIDE vigente de Clínica Realmedic y en proveedores modernos.
+          - Logo vectorial Realmedic en cabecera.
+          - Bloque emisor a la izquierda.
+          - Bloque fiscal a la derecha con RUC, factura, número, ambiente, emisión y clave.
+          - Código de barras Code 128 de la clave de acceso.
+          - Cliente en franja horizontal.
+          - Tabla de productos compacta.
+          - Información adicional y forma de pago a la izquierda.
+          - Totales fiscales a la derecha.
+          - RUC Proveedor aparece una sola vez en Información Adicional.
+          - Facturas normales de pocos ítems permanecen en una sola página.
+          - Facturas largas continúan en páginas adicionales.
+          - El documento se marca discretamente como PREVISUALIZACION SHADOW - NO AUTORIZADO POR EL SRI.
+          - No se inventa número ni fecha de autorización.
+          - El PDF Java autorizado sigue disponible como pestaña comparativa en la misma ficha.
+
+          ## Sin cambios productivos
+
+          Esta versión no envía al SRI, no modifica Oracle y no escribe en HISTORIAL.
+          '''
+
+          files["README.md"] = r'''# REALMEDIC FE Legacy Bridge v0.4.2
+
+          La versión 0.4.2 reemplaza el PDF Shadow tipo reporte por un RIDE de factura compacto y comparable con el formato actual de Clínica Realmedic.
+
+          ## Probar
+
+          1. Instalar sobre v0.4.1.
+          2. Abrir Shadow Engine.
+          3. Abrir una captura.
+          4. Revisar Vista previa PDF / RIDE.
+          5. La pestaña RIDE Shadow usa automáticamente el nuevo diseño.
+          6. Cuando exista el PDF del motor Java, la pestaña PDF Java autorizado continúa funcionando.
+
+          No hace falta recapturar la factura: las capturas existentes se renderizan con la nueva plantilla al refrescar la ficha.
+          '''
+
+          for rel, content in files.items():
+              path = root / "archivos" / rel
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(
+                  textwrap.dedent(content).lstrip(),
+                  encoding="utf-8",
+                  newline="\n"
+              )
+
+          changelog = textwrap.dedent(
+              files["docs/CHANGELOG_0.4.2.md"]
+          ).lstrip()
+
+          (root / "documentacion" / "CHANGELOG.md").write_text(
+              changelog,
+              encoding="utf-8",
+              newline="\n"
+          )
+
+          manifest_files = []
+
+          for rel in files:
+              raw = (root / "archivos" / rel).read_bytes()
+              manifest_files.append({
+                  "ruta": rel,
+                  "sha256": hashlib.sha256(raw).hexdigest(),
+              })
+
+          manifest = {
+              "formato": "realmedic-fe-actualizacion-v1",
+              "producto": "REALMEDIC_FE_LEGACY_BRIDGE",
+              "package_id": "RMFE-0.4.2-RIDE-REALMEDIC",
+              "nombre": "REALMEDIC FE 0.4.2 — RIDE Realmedic",
+              "requiere_version": "0.4.1",
+              "version": "0.4.2",
+              "fecha": "2026-09-23",
+              "descripcion": (
+                  "Rediseña el RIDE Shadow para reproducir la estructura "
+                  "profesional de factura Realmedic: una página en facturas "
+                  "normales, cabecera fiscal, código de barras, detalle, "
+                  "información adicional, forma de pago y totales."
+              ),
+              "archivos": manifest_files,
+              "migraciones": [],
+              "protecciones": {
+                  "preservar": [
+                      "config/local.php",
+                      "storage/"
+                  ],
+                  "backup_bd": "realmedic_fe",
+                  "rollback_automatico": True,
+              },
+          }
+
+          (root / "manifiesto.json").write_text(
+              json.dumps(
+                  manifest,
+                  indent=2,
+                  ensure_ascii=False
+              ),
+              encoding="utf-8",
+              newline="\n"
+          )
+
+          print("Package built:")
+          for p in sorted(root.rglob("*")):
+              if p.is_file():
+                  print(p)
+          PY
+
+      - name: Verify PHP syntax
+        shell: bash
+        run: |
+          php -l package/archivos/config/version.php
+          php -l package/archivos/src/Pdf/SimplePdf.php
+          php -l package/archivos/src/Pdf/ShadowRideXml.php
+          php -l package/archivos/src/Pdf/ShadowRidePdf.php
+
+      - name: Verify manifest hashes
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+
+          root = Path("package")
+          manifest = json.loads(
+              (root / "manifiesto.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          errors = []
+
+          for item in manifest["archivos"]:
+              path = root / "archivos" / item["ruta"]
+              digest = hashlib.sha256(
+                  path.read_bytes()
+              ).hexdigest()
+
+              if digest != item["sha256"]:
+                  errors.append(item["ruta"])
+
+          if errors:
+              raise SystemExit(
+                  "Hash mismatch: " +
+                  ", ".join(errors)
+              )
+
+          print("Manifest SHA-256 OK")
+          PY
+
+      - name: Upload updater ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: REALMEDIC_FE_UPDATE_0.4.1_TO_0.4.2
+          path: package/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 6
